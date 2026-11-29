@@ -15,7 +15,7 @@ from models.application import Application
 from models.job import Job
 from models.profile import UserProfile
 from models.search_config import SearchConfig
-from agents.search import SearchAgent
+from agents.search import SUPPORTED_PORTALS, SearchAgent
 from core.websocket import ws_manager
 from core.runs import commit_owned, stage
 from models.run import TaskRun
@@ -64,6 +64,10 @@ async def run_pipeline(db: AsyncSession, config_data: dict | None = None, config
         )
         raise ValueError("No profile found.")
 
+    portals = [portal for portal in config.portals if portal in SUPPORTED_PORTALS]
+    if not portals:
+        raise ValueError("Select a supported portal in Search Config before running.")
+
     # Remove stale local rows before adding fresh results. Search agents already
     # request recent postings, but old rows can remain from earlier runs.
     await stage("cleanup", "Removing stale untracked jobs")
@@ -79,7 +83,7 @@ async def run_pipeline(db: AsyncSession, config_data: dict | None = None, config
     raw_jobs = await search_agent.run(
         keywords=config.keywords,
         locations=config.locations,
-        portals=config.portals,
+        portals=portals,
         remote_only=config.remote_only,
         posted_within_days=config.posted_within_days,
         max_results=getattr(config, "max_results_per_search", 15),
@@ -107,7 +111,7 @@ async def run_pipeline(db: AsyncSession, config_data: dict | None = None, config
         config.last_run_found = new_count
     await commit_owned(db)
     summary = {"new_jobs_found": new_count, "jobs_ranked": ranked_count,
-               "old_jobs_removed": cleaned_count, "portals_searched": config.portals,
+               "old_jobs_removed": cleaned_count, "portals_searched": portals,
                "keywords": config.keywords, "portal_reports": portal_reports}
     auto_n = getattr(config, "auto_research_top_n", 5)
     await stage("research", f"Researching up to {auto_n} top matches")
@@ -234,7 +238,9 @@ async def _auto_research(profile, top_n: int) -> int:
         context = current_run.get()
         parent = await db.get(TaskRun, context[0]) if context else None
         targets = (parent.result or {}).get("research_job_ids") if parent else None
-        query = select(Job).where(Job.status != "dismissed", Job.fit_score != None).order_by(desc(Job.fit_score))
+        query = select(Job).where(
+            Job.status != "dismissed", Job.fit_score != None, Job.available_for_discovery()
+        ).order_by(desc(Job.fit_score))
         if targets is None:
             query = query.where(Job.researched_at == None).limit(top_n)
         else:

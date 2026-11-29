@@ -132,19 +132,21 @@ class PortalHTTPTests(PortalFixtures, unittest.IsolatedAsyncioTestCase):
             requests.append(request.url.host)
             if request.url.host == "www.linkedin.com":
                 return httpx.Response(429)
-            return httpx.Response(200, json=[{"position": "Python AWS Engineer", "description": "Python AWS", "url": "https://example.org/job"}])
+            return httpx.Response(200, text="<rss><item><title>Python AWS Engineer</title><link>https://example.org/job</link></item></rss>")
 
         agent = SearchAgent()
         agent.http = self.client(handler)
         agent.http.emit = agent.emit
+        agent._WWR_FEEDS = ["https://weworkremotely.com/feed"]
         with patch("agents.base.BaseAgent.emit", new=AsyncMock()):
-            jobs = await agent.run(["Python", "AWS"], ["Remote", "Dubai"], ["linkedin", "remoteok"])
+            jobs = await agent.run(["Python", "AWS"], ["Remote", "Dubai"], ["linkedin", "weworkremotely", "remoteok"])
         self.assertEqual(requests.count("www.linkedin.com"), 1)
-        self.assertEqual(requests.count("remoteok.com"), 1)
+        self.assertEqual(requests.count("weworkremotely.com"), 1)
+        self.assertNotIn("remoteok.com", requests)
         self.assertEqual(len(jobs), 1)
         self.assertEqual(agent.portal_reports["linkedin"]["skipped_searches"], 3)
         self.assertEqual(agent.portal_reports["linkedin"]["failure_type"], "rate_limited")
-        self.assertEqual(agent.portal_reports["remoteok"]["status"], "succeeded")
+        self.assertEqual(agent.portal_reports["weworkremotely"]["status"], "succeeded")
 
     async def test_nested_jobleads_agents_share_the_parent_cooldown(self):
         handler = AsyncMock(return_value=httpx.Response(403))

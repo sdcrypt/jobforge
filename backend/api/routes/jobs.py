@@ -156,7 +156,7 @@ async def list_jobs(
     db: AsyncSession = Depends(get_db),
 ):
     """List jobs with optional filters, sorted by fit_score descending."""
-    q = select(Job)
+    q = select(Job).where(Job.available_for_discovery())
     if sponsorship_status == "not_assessed":
         q = q.where(Job.sponsorship_checked_at == None)
     elif sponsorship_status:
@@ -218,23 +218,24 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
     from models.application import Application
     from models.search_config import SearchConfig
 
+    visible_jobs = (Job.status != "dismissed", Job.available_for_discovery())
     # Counts
     total_r = await db.execute(
-        select(func.count(Job.id)).where(Job.status != "dismissed")
+        select(func.count(Job.id)).where(*visible_jobs)
     )
     total = total_r.scalar() or 0
 
     researched_r = await db.execute(
         select(func.count(Job.id)).where(
             Job.researched_at != None,  # noqa: E711
-            Job.status != "dismissed",
+            *visible_jobs,
         )
     )
     researched = researched_r.scalar() or 0
 
     high_fit_r = await db.execute(
         select(func.count(Job.id)).where(
-            Job.fit_score >= 70, Job.status != "dismissed"
+            Job.fit_score >= 70, *visible_jobs
         )
     )
     high_fit = high_fit_r.scalar() or 0
@@ -242,7 +243,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
     avg_r = await db.execute(
         select(func.avg(Job.fit_score)).where(
             Job.fit_score != None,  # noqa: E711
-            Job.status != "dismissed",
+            *visible_jobs,
         )
     )
     avg_score = avg_r.scalar()
@@ -255,7 +256,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
     # Portal breakdown
     portal_r = await db.execute(
         select(Job.portal, func.count(Job.id))
-        .where(Job.status != "dismissed")
+        .where(*visible_jobs)
         .group_by(Job.portal)
     )
     by_portal = {row[0]: row[1] for row in portal_r.all()}
@@ -264,7 +265,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
     scores_r = await db.execute(
         select(Job.fit_score).where(
             Job.fit_score != None,  # noqa: E711
-            Job.status != "dismissed",
+            *visible_jobs,
         )
     )
     buckets: dict[str, int] = {"85-100": 0, "70-84": 0, "50-69": 0, "30-49": 0, "0-29": 0}
@@ -278,7 +279,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
     # Top 5 jobs
     top_r = await db.execute(
         select(Job)
-        .where(Job.fit_score != None, Job.status != "dismissed")  # noqa: E711
+        .where(Job.fit_score != None, *visible_jobs)  # noqa: E711
         .order_by(desc(Job.fit_score))
         .limit(5)
     )

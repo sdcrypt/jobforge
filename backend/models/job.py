@@ -4,7 +4,7 @@ Stores every job found across all portals.
 """
 
 from datetime import datetime
-from sqlalchemy import Integer, String, Float, DateTime, Text, Boolean, JSON
+from sqlalchemy import Integer, String, Float, DateTime, Text, Boolean, JSON, or_, select
 from sqlalchemy.orm import Mapped, mapped_column
 from core.database import Base
 
@@ -68,6 +68,13 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
     )
+
+    @classmethod
+    def available_for_discovery(cls):
+        """Keep old Remote OK listings available when they have an application."""
+        from models.application import Application
+
+        return or_(cls.portal != "remoteok", cls.id.in_(select(Application.job_id)))
 
     def __repr__(self):
         return f"<Job {self.title} @ {self.company} [{self.fit_score}]>"

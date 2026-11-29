@@ -33,7 +33,7 @@ Use the same command after updating the project to rebuild and restart services.
 
 ## Finding Jobs
 
-Supported sources: **LinkedIn, RemoteOK, We Work Remotely, HackerNews Hiring,
+Supported sources: **LinkedIn, We Work Remotely, HackerNews Hiring,
 and JobLeads**. Results depend on what each portal makes publicly available.
 
 - Search by keyword or company. Filter by portal, location, remote work, fit score, date, salary, or visa sponsorship.

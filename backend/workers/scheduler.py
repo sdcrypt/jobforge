@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
+from agents.search import SUPPORTED_PORTALS
 
 from core import database
 from core.runs import enqueue_run, recover_and_dispatch
@@ -13,7 +14,9 @@ SEARCH_FIELDS = ("name", "keywords", "locations", "portals", "remote_only", "pos
 
 
 def snapshot(config: SearchConfig) -> dict:
-    return {**{field: getattr(config, field) for field in SEARCH_FIELDS}, "_label": config.name}
+    payload = {field: getattr(config, field) for field in SEARCH_FIELDS}
+    payload["portals"] = [portal for portal in config.portals if portal in SUPPORTED_PORTALS]
+    return {**payload, "_label": config.name}
 
 
 async def tick():
@@ -34,6 +37,9 @@ async def tick():
             if baseline + timedelta(hours=config.run_every_hours) <= datetime.utcnow():
                 due.append((baseline + timedelta(hours=config.run_every_hours), config))
         for due_at, config in sorted(due, key=lambda entry: entry[0]):
-            run, created = await enqueue_run(db, "pipeline", snapshot(config), config_id=config.id, trigger="scheduled")
+            payload = snapshot(config)
+            if not payload["portals"]:
+                continue
+            run, created = await enqueue_run(db, "pipeline", payload, config_id=config.id, trigger="scheduled")
             if created:
                 break

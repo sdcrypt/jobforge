@@ -64,9 +64,9 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.client = AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test")
         async with self.sessions() as db:
             db.add(UserProfile(full_name="Candidate", email="candidate@example.com", skills=[]))
-            config = SearchConfig(keywords=["Engineer"], locations=["Remote"], portals=["remoteok"], auto_research_top_n=0)
+            config = SearchConfig(keywords=["Engineer"], locations=["Remote"], portals=["weworkremotely"], auto_research_top_n=0)
             db.add(config)
-            job = Job(title="Engineer", company="Example", portal="remoteok", url="https://example.com/job", description="Job requirements. " * 30)
+            job = Job(title="Engineer", company="Example", portal="weworkremotely", url="https://example.com/job", description="Job requirements. " * 30)
             db.add(job)
             await db.commit()
             self.config_id = config.id
@@ -429,7 +429,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
     async def test_pipeline_commits_jobs_before_ranking_failure(self):
         response = await self.client.post("/api/pipeline/run")
         with patch("agents.search.SearchAgent.run", new=AsyncMock(return_value=[{
-            "title": "New role", "company": "New company", "portal": "remoteok", "url": "https://example.com/new",
+            "title": "New role", "company": "New company", "portal": "weworkremotely", "url": "https://example.com/new",
         }])), patch("agents.rank.RankAgent.run", new=AsyncMock(side_effect=RuntimeError("Model disconnected"))):
             self.assertEqual(await runs.execute_run(response.json()["run_id"]), "retrying")
         run = await self.get(response.json()["run_id"])
@@ -475,7 +475,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rank_drains_more_than_fifty_jobs(self):
         async with self.sessions() as db:
-            db.add_all(Job(title=f"Role {index}", company=f"Company {index}", portal="remoteok", url=f"https://example.com/{index}") for index in range(51))
+            db.add_all(Job(title=f"Role {index}", company=f"Company {index}", portal="weworkremotely", url=f"https://example.com/{index}") for index in range(51))
             await db.commit()
         run = await self.enqueue()
 
@@ -494,7 +494,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
             job.researched_at = datetime.utcnow()
             record = await db.get(TaskRun, run.id)
             record.result = {"research_job_ids": [self.job_id]}
-            db.add(Job(title="Another role", company="Other", portal="remoteok", fit_score=90, url="https://example.com/another"))
+            db.add(Job(title="Another role", company="Other", portal="weworkremotely", fit_score=90, url="https://example.com/another"))
             await db.commit()
 
         async def perform(record):

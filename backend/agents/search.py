@@ -4,7 +4,6 @@ Searches multiple job portals for listings matching the user's profile.
 
 Portals:
   linkedin        — LinkedIn public guest API (no auth)
-  remoteok        — RemoteOK free public JSON API
   weworkremotely  — We Work Remotely RSS feed
   hackernews      — HackerNews "Who is Hiring" (Algolia search API)
   jobleads        — JobLeads public search pages
@@ -22,7 +21,6 @@ from contextvars import ContextVar
 from dateutil import parser as dateutil_parser
 from core.config import settings
 from agents.base import BaseAgent
-from core.job_descriptions import plain_text
 from core.portal_http import PortalHTTP, PortalUnavailable, portal_for, portal_session
 import structlog
 
@@ -35,7 +33,7 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 ]
 
-SUPPORTED_PORTALS = {"linkedin", "remoteok", "weworkremotely", "hackernews", "jobleads"}
+SUPPORTED_PORTALS = {"linkedin", "weworkremotely", "hackernews", "jobleads"}
 _search_report = ContextVar("search_report", default=None)
 
 
@@ -223,8 +221,6 @@ class SearchAgent(BaseAgent):
                 return await self._search_linkedin(keyword, location, remote_only,
                                                    max_results=max_results, pages=linkedin_pages,
                                                    posted_within_days=posted_within_days)
-            elif portal == "remoteok":
-                return await self._search_remoteok(keyword, location, max_results=max_results)
             elif portal == "weworkremotely":
                 return await self._search_weworkremotely(keyword, max_results=max_results)
             elif portal == "hackernews":
@@ -325,67 +321,6 @@ class SearchAgent(BaseAgent):
         except Exception as e:
             log.debug("search.linkedin_parse_err", error=str(e))
             return None
-
-    # ═══════════════════════════════════════════════════════════════════════════
-    # PORTAL: RemoteOK  — free public JSON API, no auth
-    # ═══════════════════════════════════════════════════════════════════════════
-
-    async def _search_remoteok(self, keyword: str, location: str, max_results: int = 15) -> list[dict]:
-        try:
-            resp = await self._http().get("https://remoteok.com/api", headers={"User-Agent": _ua(), "Accept": "application/json"})
-            data = resp.json()
-        except PortalUnavailable:
-            return []
-        except Exception as e:
-            log.warning("search.remoteok_error", error=str(e))
-            await self.emit("error", f"RemoteOK failed: {str(e) or type(e).__name__}", {"portal": "remoteok"})
-            return []
-
-        # First element is a legal notice — skip non-job entries
-        raw_jobs = [j for j in data if isinstance(j, dict) and j.get("position")]
-
-        kw_words = keyword.lower().split()
-        jobs = []
-        for job in raw_jobs:
-            search_text = " ".join([
-                job.get("position", ""),
-                " ".join(job.get("tags") or []),
-                job.get("description", ""),
-            ]).lower()
-
-            if not all(w in search_text for w in kw_words):
-                continue
-
-            lo, hi = job.get("salary_min"), job.get("salary_max")
-            salary = None
-            if lo and hi:
-                salary = f"${int(lo)//1000}k–${int(hi)//1000}k"
-            elif lo:
-                salary = f"${int(lo)//1000}k+"
-
-            jobs.append({
-                "url":         job.get("url") or f"https://remoteok.com/remote-jobs/{job.get('id')}",
-                "title":       job.get("position", keyword),
-                "company":     job.get("company", "Unknown"),
-                "location":    "Remote",
-                "portal":      "remoteok",
-                "remote":      True,
-                "salary_range": salary,
-                "salary_min": float(lo) if lo else None,
-                "salary_max": float(hi) if hi else None,
-                "salary_currency": "USD" if lo or hi else None,
-                "salary_period": "year" if lo or hi else None,
-                "job_type":    "full-time",
-                "description": plain_text(job.get("description", "")),
-                "posted_at":   _safe_date(job.get("date")),
-                "status":      "new",
-            })
-
-            if len(jobs) >= max_results:
-                break
-
-        log.info("search.remoteok", keyword=keyword, matched=len(jobs))
-        return jobs
 
     # ═══════════════════════════════════════════════════════════════════════════
     # PORTAL: We Work Remotely  — RSS feeds, no auth

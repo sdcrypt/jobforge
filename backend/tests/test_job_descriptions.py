@@ -93,14 +93,6 @@ class DescriptionTests(unittest.IsolatedAsyncioTestCase):
         context = DocGenAgent._build_job_context(self.job(description=LONG_DESCRIPTION))
         self.assertIn(LONG_DESCRIPTION, context)
 
-    async def test_remoteok_feed_retains_full_description(self):
-        from agents.search import SearchAgent
-        response = httpx.Response(200, json=[{"position": "Python Engineer", "description": f"<p>{LONG_DESCRIPTION}</p>", "url": "https://example.org/job"}], request=httpx.Request("GET", "https://remoteok.com/api"))
-        with patch("agents.search.httpx.AsyncClient") as client:
-            client.return_value.__aenter__.return_value.get = AsyncMock(return_value=response)
-            jobs = await SearchAgent()._search_remoteok("Python", "Remote")
-        self.assertEqual(jobs[0]["description"], LONG_DESCRIPTION)
-
     async def test_rss_description_retains_tail(self):
         from agents.search import SearchAgent
         agent = SearchAgent()

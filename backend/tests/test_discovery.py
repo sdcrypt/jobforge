@@ -46,7 +46,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             db.add(UserProfile(full_name="Candidate", email="test@example.com"))
             for index in range(125):
                 job = Job(title=f"Python Engineer {index:03}", company="Acme" if index % 2 else "Beta",
-                          url=f"https://example.com/{index}", portal="remoteok" if index % 2 else "linkedin",
+                          url=f"https://example.com/{index}", portal="weworkremotely" if index % 2 else "linkedin",
                           location="Berlin" if index % 2 else "London", remote=bool(index % 2),
                           fit_score=index % 100, posted_at=datetime.utcnow() - timedelta(days=index % 20),
                           salary_min=100000, salary_max=150000, salary_currency="USD", salary_period="year")
@@ -71,7 +71,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/api/jobs?offset=1000")).json()["total"], 125)
 
     async def test_combined_filters_are_applied_before_pagination(self):
-        result = (await self.client.get("/api/jobs", params={"keyword": "python", "company": "ACME", "location": "berlin", "portal": "remoteok", "remote": True, "min_score": 70, "limit": 2})).json()
+        result = (await self.client.get("/api/jobs", params={"keyword": "python", "company": "ACME", "location": "berlin", "portal": "weworkremotely", "remote": True, "min_score": 70, "limit": 2})).json()
         self.assertEqual(result["count"], 2)
         self.assertGreater(result["total"], 2)
         self.assertTrue(all(job["fit_score"] >= 70 and job["company"] == "Acme" for job in result["jobs"]))
@@ -85,6 +85,25 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         result = (await self.client.get("/api/jobs?application_status=saved")).json()
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["jobs"][0]["id"], job.id)
+
+    async def test_remoteok_is_hidden_unless_tracked_and_excluded_from_old_configs(self):
+        from workers.scheduler import snapshot
+
+        async with self.sessions() as db:
+            tracked = Job(title="Tracked", company="Example", url="https://remoteok.com/tracked", portal="remoteok")
+            untracked = Job(title="Untracked", company="Example", url="https://remoteok.com/untracked", portal="remoteok")
+            db.add_all([tracked, untracked])
+            await db.flush()
+            db.add(Application(job_id=tracked.id, status="saved"))
+            await db.commit()
+        config = SearchConfig(name="Old search", portals=["remoteok", "linkedin"])
+        self.assertEqual(snapshot(config)["portals"], ["linkedin"])
+        result = (await self.client.get("/api/jobs?portal=remoteok")).json()
+        self.assertEqual([job["id"] for job in result["jobs"]], [tracked.id])
+        stats = (await self.client.get("/api/jobs/stats")).json()
+        self.assertEqual(stats["by_portal"]["remoteok"], 1)
+        response = await self.client.post("/api/jobs/search", params={"query": "Python", "portal": "remoteok"})
+        self.assertEqual(response.status_code, 422)
 
     async def test_sponsorship_filters_distinguish_checked_from_default_categories(self):
         examples = {"mentioned": "We offer visa sponsorship.", "conditional": "Visa sponsorship may be available.",
@@ -353,7 +372,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         from agents.search import SearchAgent
         from workers.scheduler import snapshot
         async with self.sessions() as db:
-            config = SearchConfig(name="Mixed portals", keywords=["Python"], locations=["Remote"], portals=["remoteok", "linkedin"], auto_research_top_n=0)
+            config = SearchConfig(name="Mixed portals", keywords=["Python"], locations=["Remote"], portals=["weworkremotely", "linkedin"], auto_research_top_n=0)
             db.add(config)
             await db.commit()
             run, created = await runs.enqueue_run(db, "pipeline", snapshot(config), config_id=config.id, dispatch=False, max_attempts=1)
@@ -361,14 +380,14 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         async def search(agent, portal, *arguments, **options):
             if portal == "linkedin":
                 raise RuntimeError("Rate limited")
-            return [{"url": "https://example.org/success", "title": "Success", "company": "Example", "portal": "remoteok"}]
+            return [{"url": "https://example.org/success", "title": "Success", "company": "Example", "portal": "weworkremotely"}]
 
         with patch.object(SearchAgent, "_search_one", new=search), patch("agents.search.asyncio.sleep", new=AsyncMock()), patch("workers.handlers.rank_pending", new=AsyncMock(return_value=0)):
             self.assertEqual(await runs.execute_run(run.id), "partial")
         async with self.sessions() as db:
             self.assertIsNotNone((await db.execute(select(Job).where(Job.url == "https://example.org/success"))).scalar_one_or_none())
             record = await db.get(TaskRun, run.id)
-            self.assertEqual(record.result["portal_reports"]["remoteok"]["status"], "succeeded")
+            self.assertEqual(record.result["portal_reports"]["weworkremotely"]["status"], "succeeded")
 
     async def test_narrow_configuration_does_not_clean_another_profiles_window(self):
         from agents.pipeline import run_pipeline
@@ -410,10 +429,10 @@ class SearchReportingTests(unittest.IsolatedAsyncioTestCase):
                     {"url": "https://example.com/undated", "posted_at": None}]
 
         with patch.object(agent, "_search_one", side_effect=search), patch("agents.base.BaseAgent.emit", new=AsyncMock()), patch("agents.search.asyncio.sleep", new=AsyncMock()):
-            results = await agent.run(["Python"], ["Remote"], ["remoteok", "linkedin"], posted_within_days=3)
+            results = await agent.run(["Python"], ["Remote"], ["weworkremotely", "linkedin"], posted_within_days=3)
         self.assertEqual(len(results), 2)
         self.assertEqual(agent.portal_reports["linkedin"]["status"], "failed")
-        report = agent.portal_reports["remoteok"]["searches"][0]
+        report = agent.portal_reports["weworkremotely"]["searches"][0]
         self.assertEqual(report["excluded_old"], 1)
         self.assertEqual(report["unknown_date"], 1)
         self.assertEqual(report["status"], "succeeded")

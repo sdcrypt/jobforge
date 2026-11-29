@@ -8,23 +8,15 @@ from sqlalchemy import select
 from pydantic import BaseModel, Field, field_validator
 from core.database import get_db
 from models.search_config import SearchConfig
+from agents.search import SUPPORTED_PORTALS
 
 router = APIRouter(prefix="/api/search-config", tags=["search-config"])
-
-SUPPORTED_PORTALS = {
-    "linkedin",
-    "remoteok",
-    "weworkremotely",
-    "hackernews",
-    "jobleads",
-}
-
 
 class SearchConfigCreate(BaseModel):
     name: str = Field(default="Default search", min_length=1, max_length=100)
     keywords: list[str]
     locations: list[str] = ["remote"]
-    portals: list[str] = ["linkedin", "remoteok", "weworkremotely", "hackernews"]
+    portals: list[str] = ["linkedin", "weworkremotely", "hackernews"]
     remote_only: bool = False
     posted_within_days: int = Field(default=7, ge=1, le=365)
     active: bool = True
@@ -154,5 +146,8 @@ async def run_pipeline(
         raise HTTPException(400, "Save a search configuration before starting the pipeline.")
     if not (await db.execute(select(UserProfile.id).limit(1))).first():
         raise HTTPException(400, "Create a profile before starting the pipeline.")
-    run, created = await enqueue_run(db, "pipeline", snapshot(config), config_id=config.id)
+    payload = snapshot(config)
+    if not payload["portals"]:
+        raise HTTPException(400, "Select a supported portal in Search Config and save it before running.")
+    run, created = await enqueue_run(db, "pipeline", payload, config_id=config.id)
     return run_response(run, created)

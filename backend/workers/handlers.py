@@ -26,7 +26,9 @@ async def rank_pending(db, profile) -> int:
     from agents.rank import RankAgent
     count = 0
     while True:
-        pending = (await db.execute(select(Job).where(Job.fit_score == None, Job.status != "dismissed").limit(50))).scalars().all()
+        pending = (await db.execute(select(Job).where(
+            Job.fit_score == None, Job.status != "dismissed", Job.available_for_discovery()
+        ).limit(50))).scalars().all()
         if not pending:
             break
         await stage("rank", f"Ranking next {len(pending)} jobs", count, count + len(pending))
