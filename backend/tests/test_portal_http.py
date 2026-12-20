@@ -43,6 +43,30 @@ class PortalFixtures:
 
 
 class PortalHTTPTests(PortalFixtures, unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_details_reach_run_report_and_cooldown_skips_network(self):
+        async def timeout(request):
+            await request.extensions["trace"]("http11.receive_response_headers.started", {})
+            await request.extensions["trace"]("http11.response_closed.started", {})
+            raise httpx.ReadTimeout("No headers")
+
+        handler = AsyncMock(side_effect=timeout)
+        agent = SearchAgent()
+        agent.http = self.client(handler)
+        agent.http.emit = agent.emit
+        with patch("agents.base.BaseAgent.emit", new=AsyncMock()) as events, patch("core.portal_http.log.exception"):
+            await agent.run(["Python"], ["Dubai", "Qatar"], ["naukrigulf"])
+            searches = agent.portal_reports["naukrigulf"]["searches"]
+            message = searches[0]["errors"][0]
+            self.assertIn("waiting for response headers", message)
+            self.assertIn("ReadTimeout", message)
+            self.assertIn("python-jobs-in-dubai", message)
+            self.assertTrue(searches[1]["skipped"])
+            self.assertFalse(any(call.args[0] == "done" for call in events.await_args_list))
+            await agent.run(["Python"], ["Qatar"], ["naukrigulf"])
+            report = agent.portal_reports["naukrigulf"]["searches"][0]
+            self.assertIn("No request sent", report["errors"][0])
+        handler.assert_awaited_once()
+
     def test_retry_after_seconds_dates_and_missing_values(self):
         now = self.clock.now()
         self.assertEqual(retry_time("120", now), now + timedelta(seconds=120))

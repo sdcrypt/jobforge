@@ -33,7 +33,7 @@ Use the same command after updating the project to rebuild and restart services.
 
 ## Finding Jobs
 
-Supported sources: **LinkedIn, We Work Remotely, HackerNews Hiring,
+Supported sources: **LinkedIn, Naukrigulf, We Work Remotely, HackerNews Hiring,
 and JobLeads**. Results depend on what each portal makes publicly available.
 
 - Search by keyword or company. Filter by portal, location, remote work, fit score, date, salary, or visa sponsorship.
@@ -43,6 +43,8 @@ and JobLeads**. Results depend on what each portal makes publicly available.
 - Manual URLs are references only. Paste the description for AI analysis; the URL is not fetched automatically.
 - Salary amounts are compared within the selected currency and pay period. Unknown amounts are excluded.
 - Posting-date filters exclude jobs whose posting date is unknown.
+
+For Naukrigulf, try `Python` with `Dubai, UAE, Qatar`. If the portal times out, use **Open searches on Naukrigulf** in Search Config.
 
 For JobLeads, enter country names such as `Germany, Singapore, India` in Locations.
 For city-only searches, `JOBLEADS_COUNTRY` in `backend/.env` sets the fallback country

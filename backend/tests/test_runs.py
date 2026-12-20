@@ -452,6 +452,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.attempts, 1)
         self.assertIsNone(run.next_retry_at)
         self.assertEqual(run.result["portal_reports"]["linkedin"]["failure_type"], "rate_limited")
+        self.assertEqual(run.stages[-1]["status"], "failed")
 
     async def test_pipeline_tracks_child_research_and_finishes_after_it(self):
         async with self.sessions() as db:

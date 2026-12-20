@@ -1,6 +1,7 @@
 """Pace portal requests, reuse responses, and remember access failures."""
 
 import asyncio
+import time
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,7 @@ log = structlog.get_logger()
 PORTALS = {
     "linkedin.com": ("linkedin", "LinkedIn"),
     "jobleads.com": ("jobleads", "JobLeads"),
+    "naukrigulf.com": ("naukrigulf", "Naukrigulf"),
     "remoteok.com": ("remoteok", "RemoteOK"),
     "weworkremotely.com": ("weworkremotely", "We Work Remotely"),
     "hn.algolia.com": ("hackernews", "Hacker News"),
@@ -53,10 +55,15 @@ def retry_time(value, now):
 class PortalUnavailable(RuntimeError):
     """An access failure that must not trigger more requests to this portal."""
 
-    def __init__(self, label, failure_type, until):
+    def __init__(self, label, failure_type, until, detail=None):
+        """Explain why requests stopped and when the portal can be tried again."""
         self.failure_type = failure_type
         self.until = until
-        reason = "rate limited requests (HTTP 429)" if failure_type == "rate_limited" else "denied automated access (HTTP 403 or verification page)"
+        reason = {
+            "rate_limited": "rate limited requests (HTTP 429)",
+            "access_denied": "denied automated access (HTTP 403 or verification page)",
+            "timeout": detail or "is cooling down after a previous timeout. No request sent",
+        }[failure_type]
         super().__init__(f"{label} {reason}. Further requests skipped; try again after {until:%Y-%m-%d %H:%M:%S} UTC.")
 
 
@@ -68,12 +75,18 @@ class RequestPolicy:
     """
 
     def __init__(self, persistent=False, now=None, sleep=None):
+        """Keep request times in memory or share them across workers through the database."""
         self.persistent = persistent
         self.now = now or datetime.utcnow
         self.sleep = sleep or asyncio.sleep
         self.local = {}
 
     async def reserve(self, host, label):
+        """Wait for a turn to contact this site and return a code identifying that turn.
+
+        If the site is on cooldown, raise PortalUnavailable immediately so the
+        worker can move on to other searches.
+        """
         while True:
             now = self.now()
             if self.persistent:
@@ -112,6 +125,10 @@ class RequestPolicy:
             await self.sleep(delay)
 
     def _reserve(self, state, host, label, now):
+        """Decide whether to wait or start a request based on the site's last activity.
+
+        Each turn expires after a minute so a stopped worker cannot block the site forever.
+        """
         if state.cooldown_until and state.cooldown_until > now:
             raise PortalUnavailable(label, state.failure_type, state.cooldown_until)
         if state.owner and state.lease_until and state.lease_until > now:
@@ -126,7 +143,7 @@ class RequestPolicy:
                           "next_request_at": now + timedelta(seconds=spacing)}
 
     async def release(self, host, owner, failure=None):
-        """Release only our lease, and save any cooldown before another request starts."""
+        """End this request and save any cooldown only if we still own the turn."""
         values = {"owner": None, "lease_until": None}
         if failure:
             values.update(cooldown_until=failure.until, failure_type=failure.failure_type)
@@ -146,6 +163,7 @@ class PortalHTTP:
     """Share this client across one search run, including nested portal agents."""
 
     def __init__(self, emit=None, persistent=False, policy=None, transport=None):
+        """Set up a shared record of successful requests and blocked sites for one run."""
         self.emit = emit
         self.policy = policy or RequestPolicy(persistent=persistent)
         self.transport = transport
@@ -154,6 +172,11 @@ class PortalHTTP:
         self.announced = set()
 
     async def get(self, url, params=None, headers=None):
+        """Reuse a successful response or fetch the page when the site is ready.
+
+        If the site limits or denies access, save the cooldown and report it once.
+        A Naukrigulf timeout also pauses requests for five minutes.
+        """
         key = str(httpx.URL(url, params=params))
         if key in self.cache:
             return self.cache[key]
@@ -165,11 +188,40 @@ class PortalHTTP:
         response = None
         try:
             owner = await self.policy.reserve(host, label)
+            started = time.monotonic()
+            phase = "starting the request"
+
+            async def trace(event, info):
+                """Remember which network step was in progress when a request timed out."""
+                nonlocal phase
+                if event.endswith(".started"):
+                    operation = event.split(".")[-2]
+                    phase = {
+                        "connect_tcp": "resolving the host or connecting",
+                        "start_tls": "negotiating TLS",
+                        "send_request_headers": "sending request headers",
+                        "send_request_body": "sending the request body",
+                        "receive_response_headers": "waiting for response headers",
+                        "receive_response_body": "reading the response body",
+                    }.get(operation, phase)
+
             # The total timeout stays shorter than the lease, including redirects.
-            async with asyncio.timeout(25):
-                async with httpx.AsyncClient(timeout=15, follow_redirects=True,
-                                             headers=headers, transport=self.transport) as client:
-                    response = await client.get(url, params=params)
+            try:
+                async with asyncio.timeout(25):
+                    async with httpx.AsyncClient(timeout=15, follow_redirects=True,
+                                                 headers=headers, transport=self.transport) as client:
+                        if portal == "naukrigulf":
+                            response = await client.get(url, params=params, extensions={"trace": trace})
+                        else:
+                            response = await client.get(url, params=params)
+            except (TimeoutError, httpx.TimeoutException) as error:
+                if portal != "naukrigulf":
+                    raise
+                elapsed = round(time.monotonic() - started, 2)
+                log.exception("search.http_timeout", portal=portal, url=key, phase=phase,
+                              elapsed_seconds=elapsed, exception_type=type(error).__name__)
+                detail = f"timed out after {elapsed}s while {phase} ({type(error).__name__}). URL {key}"
+                raise PortalUnavailable(label, "timeout", self.policy.now() + timedelta(minutes=5), detail) from error
             if response.status_code == 429:
                 failure = PortalUnavailable(label, "rate_limited", retry_time(response.headers.get("Retry-After"), self.policy.now()))
             elif response.status_code in (401, 403):
@@ -209,10 +261,19 @@ class PortalHTTP:
                 await self.policy.release(host, owner, failure)
 
 
+def all_portals_failed(reports):
+    """Return True only when at least one portal reported and every portal failed."""
+    return bool(reports) and all(report["status"] == "failed" for report in reports.values())
+
+
 def raise_if_all_portals_failed(reports):
-    """Do not retry an entire pipeline immediately when every portal is blocked."""
-    if reports and all(report["status"] == "failed" for report in reports.values()):
+    """Stop the run if every portal failed, keeping any partial successes usable.
+
+    If all sites are on cooldown, skip automatic retries until a later run.
+    Other failures can use the worker's usual retry rules.
+    """
+    if all_portals_failed(reports):
         message = "All configured portals failed. See portal reports for details."
-        if all(report.get("failure_type") in ("rate_limited", "access_denied") for report in reports.values()):
+        if all(report.get("failure_type") in ("rate_limited", "access_denied", "timeout") for report in reports.values()):
             raise ValueError(message + " Wait for the portal cooldowns before starting a new run.")
         raise RuntimeError(message)

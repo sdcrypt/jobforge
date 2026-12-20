@@ -304,6 +304,8 @@ export const api = {
 
   // ── Search Config ───────────────────────────────────────────────────────
   searchConfig: {
+    naukrigulfUrl: (keyword: string, location: string, remoteOnly: boolean) =>
+      `${BASE}/api/search-config/naukrigulf?${new URLSearchParams({ keyword, location, remote_only: String(remoteOnly) })}`,
     get: () => req<SearchConfig>('/api/search-config'),
     list: () => req<{ configs: SearchConfig[] }>('/api/search-config/all'),
     save: (data: Partial<SearchConfig>) =>

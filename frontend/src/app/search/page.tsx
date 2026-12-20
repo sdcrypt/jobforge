@@ -8,6 +8,7 @@ import PipelineStatus from '@/components/agents/PipelineStatus'
 import StopRunButton from '@/components/agents/StopRunButton'
 
 const PORTALS: { id: string; label: string; note: string }[] = [
+  { id: 'naukrigulf',     label: 'Naukrigulf',          note: 'Gulf jobs by city or country' },
   { id: 'jobleads',       label: 'JobLeads',             note: 'Public listings' },
   { id: 'linkedin',       label: '🔗 LinkedIn',         note: 'Public guest search — may rate-limit requests' },
   { id: 'weworkremotely', label: '🏠 We Work Remotely',  note: 'RSS feed — senior remote roles' },
@@ -203,6 +204,18 @@ export default function SearchPage() {
               )
             })}
           </div>
+          {form.portals?.includes('naukrigulf') && (
+            <details className="text-sm text-slate-600">
+              <summary className="cursor-pointer">Open searches on Naukrigulf</summary>
+              {parseList(keywordsRaw).flatMap(keyword => parseList(locationsRaw).map(location => (
+                <a key={JSON.stringify([keyword, location])} className="block mt-2 text-brand-600 hover:underline"
+                   target="_blank" rel="noopener noreferrer"
+                   href={api.searchConfig.naukrigulfUrl(keyword, location, Boolean(form.remote_only))}>
+                  {keyword} · {location} ↗
+                </a>
+              )))}
+            </details>
+          )}
         </div>
 
         {/* Options */}

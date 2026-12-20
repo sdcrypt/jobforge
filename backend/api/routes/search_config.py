@@ -3,6 +3,8 @@ SearchConfig CRUD + pipeline trigger endpoints.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import RedirectResponse
+from agents.naukrigulf import search_url
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel, Field, field_validator
@@ -30,11 +32,13 @@ class SearchConfigCreate(BaseModel):
     @field_validator("name", mode="before")
     @classmethod
     def validate_name(cls, value):
+        """Remove extra spaces before checking the search name."""
         return value.strip() if isinstance(value, str) else value
 
     @field_validator("keywords", "locations")
     @classmethod
     def validate_search_terms(cls, values: list[str]) -> list[str]:
+        """Remove blank entries and require at least one keyword and one location."""
         cleaned = [value.strip() for value in values if value.strip()]
         if not cleaned:
             raise ValueError("Provide at least one keyword and location.")
@@ -43,6 +47,7 @@ class SearchConfigCreate(BaseModel):
     @field_validator("portals")
     @classmethod
     def validate_portals(cls, portals: list[str]) -> list[str]:
+        """Require at least one portal and explain which choices are unsupported."""
         unknown = sorted(set(portals) - SUPPORTED_PORTALS)
         if unknown:
             supported = ", ".join(sorted(SUPPORTED_PORTALS))
@@ -57,6 +62,7 @@ class SearchConfigCreate(BaseModel):
     @field_validator("max_results_per_search")
     @classmethod
     def validate_max_results(cls, v: int) -> int:
+        """Allow a limit of 5 to 100 jobs per search."""
         if v < 5:
             raise ValueError("max_results_per_search must be at least 5")
         if v > 100:
@@ -66,6 +72,7 @@ class SearchConfigCreate(BaseModel):
     @field_validator("linkedin_pages")
     @classmethod
     def validate_linkedin_pages(cls, v: int) -> int:
+        """Limit LinkedIn searches to one to four pages to reduce repeated requests."""
         if v < 1:
             raise ValueError("linkedin_pages must be at least 1")
         if v > 4:
@@ -75,6 +82,7 @@ class SearchConfigCreate(BaseModel):
     @field_validator("auto_research_top_n")
     @classmethod
     def validate_auto_research(cls, v: int) -> int:
+        """Allow automatic research for up to 50 jobs. Zero turns it off."""
         if v < 0:
             raise ValueError("auto_research_top_n cannot be negative (use 0 to disable)")
         if v > 50:
@@ -82,11 +90,21 @@ class SearchConfigCreate(BaseModel):
         return v
 
 
+@router.get("/naukrigulf")
+def open_naukrigulf(keyword: str, location: str, remote_only: bool = False):
+    """Open the matching Naukrigulf search in the browser without starting a pipeline."""
+    try:
+        return RedirectResponse(search_url(keyword, location, remote_only))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @router.post("", status_code=201)
 async def create_search_config(
     data: SearchConfigCreate,
     db: AsyncSession = Depends(get_db),
 ):
+    """Save a new search and return its ID for future runs."""
     config = SearchConfig(**data.model_dump())
     db.add(config)
     await db.flush()
@@ -95,12 +113,14 @@ async def create_search_config(
 
 @router.get("/all")
 async def list_search_configs(db: AsyncSession = Depends(get_db)):
+    """List saved searches with the most recently edited ones first."""
     configs = (await db.execute(select(SearchConfig).order_by(SearchConfig.updated_at.desc(), SearchConfig.id))).scalars().all()
     return {"configs": configs}
 
 
 @router.put("/{config_id}")
 async def update_search_config(config_id: int, data: SearchConfigCreate, db: AsyncSession = Depends(get_db)):
+    """Replace the settings of an existing search for future runs."""
     config = await db.get(SearchConfig, config_id)
     if not config:
         raise HTTPException(404, "Search configuration not found.")

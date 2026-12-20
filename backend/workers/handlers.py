@@ -10,6 +10,7 @@ from models.profile import UserProfile
 
 
 async def profile_for_run(db):
+    """Load the user's profile or explain how to create one if it is missing."""
     profile = (await db.execute(select(UserProfile).limit(1))).scalar_one_or_none()
     if not profile:
         raise ValueError("Create a profile before running this task.")
@@ -17,12 +18,14 @@ async def profile_for_run(db):
 
 
 def profile_context(profile) -> dict:
+    """Select the profile details the agents use to evaluate a job."""
     return {field: getattr(profile, field) for field in (
         "full_name", "headline", "summary", "skills", "experience", "education", "target_roles", "remote_preference"
     )}
 
 
 async def rank_pending(db, profile) -> int:
+    """Score jobs in batches, save each batch and return the number ranked."""
     from agents.rank import RankAgent
     count = 0
     while True:
@@ -50,6 +53,7 @@ async def rank_pending(db, profile) -> int:
 
 
 async def research_one(db, job_id):
+    """Check that the job still exists and compare it with the user's profile."""
     from agents.research import ResearchAgent
     job = await db.get(Job, job_id)
     if not job:
@@ -59,6 +63,7 @@ async def research_one(db, job_id):
 
 
 async def perform_run(run) -> dict:
+    """Choose the task requested by the run and return its results for the Runs page."""
     async with database.AsyncSessionLocal() as db:
         if run.kind == "pipeline":
             from agents.pipeline import run_pipeline
@@ -71,8 +76,10 @@ async def perform_run(run) -> dict:
             agent = SearchAgent(db=db)
             raw = await agent.run(**run.payload)
             reports = getattr(agent, "portal_reports", {})
-            await stage("search", f"Found {len(raw)} results", len(raw), len(raw), done=True, result={"portal_reports": reports})
-            from core.portal_http import raise_if_all_portals_failed
+            from core.portal_http import all_portals_failed, raise_if_all_portals_failed
+            failed = all_portals_failed(reports)
+            await stage("search", "All portals failed" if failed else f"Found {len(raw)} results",
+                        len(raw), len(raw), done=not failed, result={"portal_reports": reports})
             raise_if_all_portals_failed(reports)
             from agents.pipeline import store_jobs
             await stage("store", "Saving new jobs")

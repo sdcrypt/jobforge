@@ -20,23 +20,17 @@ from core.websocket import ws_manager
 from core.runs import commit_owned, stage
 from models.run import TaskRun
 from core.runs import ACTIVE_STATUSES
-from core.portal_http import raise_if_all_portals_failed
+from core.portal_http import all_portals_failed, raise_if_all_portals_failed
 
 log = structlog.get_logger()
 
 
 async def run_pipeline(db: AsyncSession, config_data: dict | None = None, config_id: int | None = None) -> dict:
-    """
-    Full pipeline:
-      1. Load SearchConfig + UserProfile from DB
-      2. Search all portals
-      3. Store new jobs (skip duplicates)
-      4. Rank all unranked jobs
-      5. Return summary
+    """Run a manual or scheduled search and return a summary of each step.
 
-    Called by:
-      - POST /api/pipeline/run  (manual trigger)
-      - Celery task             (scheduled)
+    Remove stale jobs, search the selected portals, save new listings, rank
+    pending jobs and optionally research the best matches. Save the search
+    reports before stopping if every portal fails.
     """
 
     # ── Load config ───────────────────────────────────────────────────────
@@ -91,7 +85,9 @@ async def run_pipeline(db: AsyncSession, config_data: dict | None = None, config
     )
 
     portal_reports = getattr(search_agent, "portal_reports", {})
-    await stage("search", f"Found {len(raw_jobs)} results", len(raw_jobs), len(raw_jobs), done=True,
+    failed = all_portals_failed(portal_reports)
+    await stage("search", "All portals failed" if failed else f"Found {len(raw_jobs)} results",
+                len(raw_jobs), len(raw_jobs), done=not failed,
                 result={"portal_reports": portal_reports})
     raise_if_all_portals_failed(portal_reports)
     await stage("store", "Saving new jobs and skipping duplicates")
@@ -269,6 +265,7 @@ async def _auto_research(profile, top_n: int) -> int:
     failed = []
 
     async def research_one(job_id: int) -> None:
+        """Research one job and record its progress or failure for the parent run."""
         nonlocal completed
         async with sem:
             try:

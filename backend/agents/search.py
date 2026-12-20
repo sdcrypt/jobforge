@@ -7,6 +7,7 @@ Portals:
   weworkremotely  — We Work Remotely RSS feed
   hackernews      — HackerNews "Who is Hiring" (Algolia search API)
   jobleads        — JobLeads public search pages
+  naukrigulf      — Gulf job search pages
 
 Rate limiting and in-memory deduplication are handled here.
 Final DB deduplication (URL + company+title) is done in pipeline.py.
@@ -21,7 +22,7 @@ from contextvars import ContextVar
 from dateutil import parser as dateutil_parser
 from core.config import settings
 from agents.base import BaseAgent
-from core.portal_http import PortalHTTP, PortalUnavailable, portal_for, portal_session
+from core.portal_http import PortalHTTP, PortalUnavailable, all_portals_failed, portal_for, portal_session
 import structlog
 
 log = structlog.get_logger()
@@ -33,15 +34,17 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 ]
 
-SUPPORTED_PORTALS = {"linkedin", "weworkremotely", "hackernews", "jobleads"}
+SUPPORTED_PORTALS = {"linkedin", "weworkremotely", "hackernews", "jobleads", "naukrigulf"}
 _search_report = ContextVar("search_report", default=None)
 
 
 def _ua() -> str:
+    """Pick the browser name and version sent with a search request."""
     return random.choice(USER_AGENTS)
 
 
 def _safe_date(raw: str | None) -> datetime | None:
+    """Read a posting date, converting it to UTC when a time zone is provided."""
     if not raw:
         return None
     try:
@@ -56,6 +59,7 @@ class SearchAgent(BaseAgent):
     model = settings.llm_model_fast
 
     def __init__(self, *args, **kwargs):
+        """Set up the search client and share cooldowns across background runs."""
         super().__init__(*args, **kwargs)
         from core.runs import current_run
         self.http = PortalHTTP(emit=lambda *args: self.emit(*args),
@@ -66,6 +70,7 @@ class SearchAgent(BaseAgent):
         return portal_session.get() or self.http
 
     async def emit(self, status: str, message: str, data: dict | None = None):
+        """Add errors to the current search report before updating the agent feed."""
         report = _search_report.get()
         if report is not None and status == "error":
             report["errors"].append(message)
@@ -83,7 +88,10 @@ class SearchAgent(BaseAgent):
         max_results: int = 15,       # results per keyword+location+portal combo
         linkedin_pages: int = 1,     # LinkedIn result pages (each page ≈ 25 jobs)
     ) -> list[dict]:
-        # Filter out any unsupported portals silently
+        """Search the selected portals and return one job per listing URL.
+
+        Keep a report for each portal so the Runs page can explain missing results.
+        """
         active_portals = [p for p in portals if p in SUPPORTED_PORTALS]
         if not active_portals:
             await self.emit("error", "No supported portals selected. Choose from: " + ", ".join(SUPPORTED_PORTALS))
@@ -110,6 +118,7 @@ class SearchAgent(BaseAgent):
         await self.emit("thinking", f"Running {len(combos)} searches; requests to each portal are paced and repeated feeds are reused…")
 
         async def bounded(portal, keyword, location):
+            """Run one keyword and location search and record which jobs were filtered out."""
             report = {"keyword": keyword, "location": location, "errors": [], "found": 0,
                       "excluded_old": 0, "unknown_date": 0}
             token = _search_report.set(report)
@@ -157,8 +166,7 @@ class SearchAgent(BaseAgent):
         blocked_portals = {}
 
         async def search_portal(portal):
-            # Different portals can run together. One portal never gets a burst
-            # from several keyword/location combinations at once.
+            """Send one search at a time to this site while other sites run in parallel."""
             return [await bounded(portal, keyword, location)
                     for keyword in keywords for location in locations]
 
@@ -197,6 +205,8 @@ class SearchAgent(BaseAgent):
                             f"{portal}: {report['status']} · {report['found']} results · {report['skipped_searches']} searches skipped" + (f" · retry after {report['retry_at']}" if report.get("retry_at") else ""),
                             {"portal": portal, "report": report})
 
+        if all_portals_failed(self.portal_reports):
+            return all_jobs
         await self.emit(
             "done",
             f"Found {len(all_jobs)} unique jobs across {len(active_portals)} portal(s).",
@@ -216,6 +226,7 @@ class SearchAgent(BaseAgent):
         linkedin_pages: int = 1,
         posted_within_days: int = 7,
     ) -> list[dict]:
+        """Choose the search method for this portal and report any errors it raises."""
         try:
             if portal == "linkedin":
                 return await self._search_linkedin(keyword, location, remote_only,
@@ -225,6 +236,9 @@ class SearchAgent(BaseAgent):
                 return await self._search_weworkremotely(keyword, max_results=max_results)
             elif portal == "hackernews":
                 return await self._search_hackernews(keyword, remote_only, max_results=max_results)
+            elif portal == "naukrigulf":
+                from agents.naukrigulf import search
+                return await search(self._fetch, keyword, location, remote_only, max_results, posted_within_days)
             elif portal == "jobleads":
                 from agents.jobleads import JobLeadsAgent
                 return await JobLeadsAgent().run(
@@ -296,6 +310,7 @@ class SearchAgent(BaseAgent):
         return jobs
 
     def _parse_linkedin_card(self, card, keyword: str) -> dict | None:
+        """Read one LinkedIn listing and skip it if the card cannot be read."""
         try:
             link = card.find("a", class_="base-card__full-link")
             if not link:
@@ -333,6 +348,7 @@ class SearchAgent(BaseAgent):
     ]
 
     async def _search_weworkremotely(self, keyword: str, max_results: int = 15) -> list[dict]:
+        """Find jobs in the RSS feeds that contain every search word in the title or description."""
         kw_words = keyword.lower().split()
         jobs: list[dict] = []
         seen: set[str] = set()
@@ -395,6 +411,7 @@ class SearchAgent(BaseAgent):
     # ═══════════════════════════════════════════════════════════════════════════
 
     async def _search_hackernews(self, keyword: str, remote_only: bool, max_results: int = 15) -> list[dict]:
+        """Look for matching comments in the latest Hacker News hiring thread."""
         try:
             # The latest thread and repeated comment queries are cached for this run.
             r1 = await self._http().get(
@@ -460,6 +477,7 @@ class SearchAgent(BaseAgent):
     # ── HTTP helper ───────────────────────────────────────────────────────────
 
     async def _fetch(self, url: str, params: dict | None = None) -> str | None:
+        """Return the page text, or None if the request failed or the site is on cooldown."""
         try:
             resp = await self._http().get(url, params=params, headers={
                 "User-Agent": _ua(), "Accept-Language": "en-US,en;q=0.9",
