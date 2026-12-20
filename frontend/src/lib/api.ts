@@ -13,7 +13,14 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(typeof err.detail === 'string' ? err.detail : typeof err.detail?.message === 'string' ? err.detail.message : JSON.stringify(err.detail || `HTTP ${res.status}`))
+    const detail = err?.detail
+    if (Array.isArray(detail)) {
+      const issue = detail.find(item => typeof item?.msg === 'string')
+      const message = issue?.msg.replace(/^Value error,\s*/i, '')
+      throw new Error(message || 'Check the highlighted fields and try again.')
+    }
+    const message = typeof detail === 'string' ? detail : detail?.message
+    throw new Error(typeof message === 'string' ? message : `Request failed (HTTP ${res.status}).`)
   }
   return res.json()
 }

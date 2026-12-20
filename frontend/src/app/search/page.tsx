@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, FormEvent } from 'react'
+import { useState, useEffect, useRef, FormEvent } from 'react'
 import Link from 'next/link'
 import { api, SearchConfig } from '@/lib/api'
 import { usePipelineRun } from '@/hooks/usePipelineRun'
@@ -34,6 +34,8 @@ export default function SearchPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [running, setRunning] = useState(false)
+  const firstPortal = useRef<HTMLButtonElement>(null)
+  const [portalError, setPortalError] = useState(false)
   const { activeRun, refreshRuns } = usePipelineRun()
   const pipelineBusy = running || Boolean(activeRun)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -53,6 +55,7 @@ export default function SearchPage() {
   }, [])
 
   function selectConfig(config?: SearchConfig) {
+    setPortalError(false)
     setForm(config ? { ...config, portals: config.portals.filter(portal => SUPPORTED_PORTAL_IDS.has(portal)) } : { ...BLANK })
     setKeywordsRaw(config?.keywords.join(', ') ?? '')
     setLocationsRaw(config?.locations.join(', ') ?? '')
@@ -81,8 +84,18 @@ export default function SearchPage() {
     }
   }
 
+  function validatePortals() {
+    if (form.portals?.length) return true
+    setMsg(null)
+    setPortalError(true)
+    firstPortal.current?.focus({ preventScroll: true })
+    firstPortal.current?.scrollIntoView({ block: 'center' })
+    return false
+  }
+
   async function handleSave(e: FormEvent) {
     e.preventDefault()
+    if (!validatePortals()) return
     setSaving(true)
     setMsg(null)
     try {
@@ -96,6 +109,7 @@ export default function SearchPage() {
   }
 
   async function handleRunPipeline() {
+    if (!validatePortals()) return
     setRunning(true)
     setMsg(null)
     try {
@@ -111,6 +125,8 @@ export default function SearchPage() {
   }
 
   function togglePortal(portalId: string) {
+    setPortalError(false)
+    setMsg(null)
     setForm((f) => {
       const current = f.portals ?? []
       const next = current.includes(portalId)
@@ -176,14 +192,18 @@ export default function SearchPage() {
         </div>
 
         {/* Portals */}
-        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-          <h2 className="font-semibold text-slate-700">Job Portals</h2>
+        <div role="group" aria-labelledby="portal-heading"
+          className={`bg-white rounded-xl border p-5 space-y-3 ${portalError ? 'border-rose-300 ring-2 ring-rose-50' : 'border-slate-200'}`}>
+          <h2 id="portal-heading" className="font-semibold text-slate-700">Job Portals</h2>
           <div className="grid grid-cols-2 gap-2">
-            {PORTALS.map(({ id, label, note }) => {
+            {PORTALS.map(({ id, label, note }, index) => {
               const active = form.portals?.includes(id)
               return (
                 <button
                   key={id}
+                  ref={index === 0 ? firstPortal : undefined}
+                  aria-pressed={Boolean(active)}
+                  aria-describedby={portalError ? 'portal-error' : undefined}
                   type="button"
                   onClick={() => togglePortal(id)}
                   className={`text-left px-3 py-2.5 rounded-lg border transition-colors ${
@@ -202,7 +222,12 @@ export default function SearchPage() {
               )
             })}
           </div>
-          {!form.portals?.length && <p className="text-sm text-amber-700">Select a portal to run this search.</p>}
+          {portalError ? (
+            <p id="portal-error" role="alert" className="flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-sm font-medium text-rose-800">
+              <span aria-hidden="true" className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-rose-400 text-xs">!</span>
+              Select at least one job portal to continue.
+            </p>
+          ) : !form.portals?.length && <p className="text-sm text-slate-600">Choose where to search for jobs.</p>}
         </div>
 
         {/* Options */}
