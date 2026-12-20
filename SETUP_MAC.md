@@ -196,7 +196,7 @@ Click **Save Config**.
 
 Supported portals are currently:
 ```text
-linkedin, remoteok, weworkremotely, hackernews
+linkedin, weworkremotely, hackernews
 ```
 
 Naukri, Indeed, and Glassdoor are not enabled because their anti-bot/recaptcha behavior makes simple local scraping unreliable. Naukri should be handled later with a dedicated scraper.

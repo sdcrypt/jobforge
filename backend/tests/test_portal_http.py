@@ -43,29 +43,16 @@ class PortalFixtures:
 
 
 class PortalHTTPTests(PortalFixtures, unittest.IsolatedAsyncioTestCase):
-    async def test_timeout_details_reach_run_report_and_cooldown_skips_network(self):
+    async def test_timeout_logs_the_failed_step_before_cleanup(self):
         async def timeout(request):
             await request.extensions["trace"]("http11.receive_response_headers.started", {})
             await request.extensions["trace"]("http11.response_closed.started", {})
             raise httpx.ReadTimeout("No headers")
 
-        handler = AsyncMock(side_effect=timeout)
-        agent = SearchAgent()
-        agent.http = self.client(handler)
-        agent.http.emit = agent.emit
-        with patch("agents.base.BaseAgent.emit", new=AsyncMock()) as events, patch("core.portal_http.log.exception"):
-            await agent.run(["Python"], ["Dubai", "Qatar"], ["naukrigulf"])
-            searches = agent.portal_reports["naukrigulf"]["searches"]
-            message = searches[0]["errors"][0]
-            self.assertIn("waiting for response headers", message)
-            self.assertIn("ReadTimeout", message)
-            self.assertIn("python-jobs-in-dubai", message)
-            self.assertTrue(searches[1]["skipped"])
-            self.assertFalse(any(call.args[0] == "done" for call in events.await_args_list))
-            await agent.run(["Python"], ["Qatar"], ["naukrigulf"])
-            report = agent.portal_reports["naukrigulf"]["searches"][0]
-            self.assertIn("No request sent", report["errors"][0])
-        handler.assert_awaited_once()
+        with patch("core.portal_http.log.exception") as logger:
+            with self.assertRaises(httpx.ReadTimeout):
+                await self.client(timeout).get("https://example.org/jobs")
+        self.assertEqual(logger.call_args.kwargs["phase"], "waiting for response headers")
 
     def test_retry_after_seconds_dates_and_missing_values(self):
         now = self.clock.now()
@@ -96,7 +83,7 @@ class PortalHTTPTests(PortalFixtures, unittest.IsolatedAsyncioTestCase):
             handler = AsyncMock(return_value=response)
             client = self.client(handler)
             with self.assertRaises(PortalUnavailable) as caught:
-                await client.get("https://www.jobleads.com/in/jobs")
+                await client.get("https://example.org/jobs")
             self.assertEqual(caught.exception.failure_type, "access_denied")
             self.assertEqual(caught.exception.until, self.clock.now() + timedelta(hours=1))
 
@@ -172,15 +159,14 @@ class PortalHTTPTests(PortalFixtures, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent.portal_reports["linkedin"]["failure_type"], "rate_limited")
         self.assertEqual(agent.portal_reports["weworkremotely"]["status"], "succeeded")
 
-    async def test_nested_jobleads_agents_share_the_parent_cooldown(self):
-        handler = AsyncMock(return_value=httpx.Response(403))
+    async def test_retired_portals_are_skipped_in_old_searches(self):
+        handler = AsyncMock(return_value=httpx.Response(200, text="<html></html>"))
         agent = SearchAgent()
         agent.http = self.client(handler)
-        agent.http.emit = agent.emit
         with patch("agents.base.BaseAgent.emit", new=AsyncMock()):
-            await agent.run(["Python", "AWS"], ["Germany", "Singapore"], ["jobleads"])
+            await agent.run(["Python"], ["Dubai"], ["jobleads", "naukrigulf", "linkedin"])
         self.assertEqual(handler.await_count, 1)
-        self.assertEqual(agent.portal_reports["jobleads"]["skipped_searches"], 3)
+        self.assertEqual(set(agent.portal_reports), {"linkedin"})
 
     async def test_jobs_found_before_a_later_page_is_limited_are_kept(self):
         def handler(request):

@@ -37,6 +37,7 @@ async def init_db():
     from models.application import Application
     from models.job import Job
     from models.portal_request import PortalRequestState
+    from models.search_config import SearchConfig
     from core.application_lifecycle import TRANSITIONS, history_entry
 
     async with engine.begin() as conn:
@@ -101,6 +102,16 @@ async def init_db():
         for table, col, col_type in _new_columns:
             if col not in columns[table]:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
+
+        searches = SearchConfig.__table__
+        retired = {"naukrigulf", "jobleads", "remoteok"}
+        configs = await conn.execute(select(searches.c.id, searches.c.portals, searches.c.active))
+        for config in configs:
+            if retired.intersection(config.portals or []):
+                remaining = [portal for portal in config.portals if portal not in retired]
+                await conn.execute(searches.update().where(searches.c.id == config.id).values(
+                    portals=remaining, active=config.active and bool(remaining), updated_at=searches.c.updated_at
+                ))
 
         application_table = Application.__table__
         job_table = Job.__table__

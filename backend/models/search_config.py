@@ -27,8 +27,7 @@ class SearchConfig(Base):
     locations: Mapped[list] = mapped_column(JSON)
     # ["remote", "London", "Berlin"]
 
-    portals: Mapped[list] = mapped_column(JSON, default=lambda: ["linkedin", "indeed"])
-    # ["linkedin", "indeed"] — more added in later phases
+    portals: Mapped[list] = mapped_column(JSON, default=lambda: ["linkedin", "weworkremotely", "hackernews"])
 
     # Filters
     remote_only: Mapped[bool] = mapped_column(Boolean, default=False)

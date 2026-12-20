@@ -3,7 +3,6 @@
 import asyncio
 import time
 import uuid
-from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -22,13 +21,9 @@ log = structlog.get_logger()
 
 PORTALS = {
     "linkedin.com": ("linkedin", "LinkedIn"),
-    "jobleads.com": ("jobleads", "JobLeads"),
-    "naukrigulf.com": ("naukrigulf", "Naukrigulf"),
-    "remoteok.com": ("remoteok", "RemoteOK"),
     "weworkremotely.com": ("weworkremotely", "We Work Remotely"),
     "hn.algolia.com": ("hackernews", "Hacker News"),
 }
-portal_session = ContextVar("portal_session", default=None)
 
 
 def portal_for(url):
@@ -55,14 +50,14 @@ def retry_time(value, now):
 class PortalUnavailable(RuntimeError):
     """An access failure that must not trigger more requests to this portal."""
 
-    def __init__(self, label, failure_type, until, detail=None):
+    def __init__(self, label, failure_type, until):
         """Explain why requests stopped and when the portal can be tried again."""
         self.failure_type = failure_type
         self.until = until
         reason = {
             "rate_limited": "rate limited requests (HTTP 429)",
             "access_denied": "denied automated access (HTTP 403 or verification page)",
-            "timeout": detail or "is cooling down after a previous timeout. No request sent",
+            "timeout": "is cooling down after a previous timeout. No request sent",
         }[failure_type]
         super().__init__(f"{label} {reason}. Further requests skipped; try again after {until:%Y-%m-%d %H:%M:%S} UTC.")
 
@@ -137,7 +132,7 @@ class RequestPolicy:
             return None, min(1, (state.next_request_at - now).total_seconds()), {}
         owner = str(uuid.uuid4())
         spacing = settings.portal_request_interval_seconds
-        if host in ("linkedin.com", "jobleads.com"):
+        if host == "linkedin.com":
             spacing = settings.portal_sensitive_request_interval_seconds
         return owner, 0, {"owner": owner, "lease_until": now + timedelta(seconds=60),
                           "next_request_at": now + timedelta(seconds=spacing)}
@@ -175,7 +170,6 @@ class PortalHTTP:
         """Reuse a successful response or fetch the page when the site is ready.
 
         If the site limits or denies access, save the cooldown and report it once.
-        A Naukrigulf timeout also pauses requests for five minutes.
         """
         key = str(httpx.URL(url, params=params))
         if key in self.cache:
@@ -210,18 +204,12 @@ class PortalHTTP:
                 async with asyncio.timeout(25):
                     async with httpx.AsyncClient(timeout=15, follow_redirects=True,
                                                  headers=headers, transport=self.transport) as client:
-                        if portal == "naukrigulf":
-                            response = await client.get(url, params=params, extensions={"trace": trace})
-                        else:
-                            response = await client.get(url, params=params)
+                        response = await client.get(url, params=params, extensions={"trace": trace})
             except (TimeoutError, httpx.TimeoutException) as error:
-                if portal != "naukrigulf":
-                    raise
                 elapsed = round(time.monotonic() - started, 2)
                 log.exception("search.http_timeout", portal=portal, url=key, phase=phase,
                               elapsed_seconds=elapsed, exception_type=type(error).__name__)
-                detail = f"timed out after {elapsed}s while {phase} ({type(error).__name__}). URL {key}"
-                raise PortalUnavailable(label, "timeout", self.policy.now() + timedelta(minutes=5), detail) from error
+                raise
             if response.status_code == 429:
                 failure = PortalUnavailable(label, "rate_limited", retry_time(response.headers.get("Retry-After"), self.policy.now()))
             elif response.status_code in (401, 403):

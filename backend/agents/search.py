@@ -6,8 +6,6 @@ Portals:
   linkedin        — LinkedIn public guest API (no auth)
   weworkremotely  — We Work Remotely RSS feed
   hackernews      — HackerNews "Who is Hiring" (Algolia search API)
-  jobleads        — JobLeads public search pages
-  naukrigulf      — Gulf job search pages
 
 Rate limiting and in-memory deduplication are handled here.
 Final DB deduplication (URL + company+title) is done in pipeline.py.
@@ -22,7 +20,7 @@ from contextvars import ContextVar
 from dateutil import parser as dateutil_parser
 from core.config import settings
 from agents.base import BaseAgent
-from core.portal_http import PortalHTTP, PortalUnavailable, all_portals_failed, portal_for, portal_session
+from core.portal_http import PortalHTTP, PortalUnavailable, all_portals_failed, portal_for
 import structlog
 
 log = structlog.get_logger()
@@ -34,7 +32,7 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 ]
 
-SUPPORTED_PORTALS = {"linkedin", "weworkremotely", "hackernews", "jobleads", "naukrigulf"}
+SUPPORTED_PORTALS = {"linkedin", "weworkremotely", "hackernews"}
 _search_report = ContextVar("search_report", default=None)
 
 
@@ -64,10 +62,6 @@ class SearchAgent(BaseAgent):
         from core.runs import current_run
         self.http = PortalHTTP(emit=lambda *args: self.emit(*args),
                                persistent=self.db is not None or current_run.get() is not None)
-
-    def _http(self):
-        """Nested JobLeads searches share the parent run's cache and request policy."""
-        return portal_session.get() or self.http
 
     async def emit(self, status: str, message: str, data: dict | None = None):
         """Add errors to the current search report before updating the agent feed."""
@@ -170,12 +164,8 @@ class SearchAgent(BaseAgent):
             return [await bounded(portal, keyword, location)
                     for keyword in keywords for location in locations]
 
-        session_token = portal_session.set(self.http)
-        try:
-            groups = await asyncio.gather(*[search_portal(portal) for portal in dict.fromkeys(active_portals)])
-            results = [result for group in groups for result in group]
-        finally:
-            portal_session.reset(session_token)
+        groups = await asyncio.gather(*[search_portal(portal) for portal in dict.fromkeys(active_portals)])
+        results = [result for group in groups for result in group]
 
         seen_urls: set[str] = set()
         all_jobs: list[dict] = []
@@ -236,16 +226,6 @@ class SearchAgent(BaseAgent):
                 return await self._search_weworkremotely(keyword, max_results=max_results)
             elif portal == "hackernews":
                 return await self._search_hackernews(keyword, remote_only, max_results=max_results)
-            elif portal == "naukrigulf":
-                from agents.naukrigulf import search
-                return await search(self._fetch, keyword, location, remote_only, max_results, posted_within_days)
-            elif portal == "jobleads":
-                from agents.jobleads import JobLeadsAgent
-                return await JobLeadsAgent().run(
-                    keyword=keyword, location=location, remote_only=remote_only,
-                    max_results=max_results,
-                    posted_within_days=posted_within_days,
-                )
             else:
                 return []
         except Exception as e:
@@ -414,7 +394,7 @@ class SearchAgent(BaseAgent):
         """Look for matching comments in the latest Hacker News hiring thread."""
         try:
             # The latest thread and repeated comment queries are cached for this run.
-            r1 = await self._http().get(
+            r1 = await self.http.get(
                 "https://hn.algolia.com/api/v1/search_by_date",
                 params={"tags": "ask_hn,who_is_hiring", "hitsPerPage": 1},
             )
@@ -424,7 +404,7 @@ class SearchAgent(BaseAgent):
             story_id = hits[0]["objectID"]
             log.info("search.hackernews_thread", story_id=story_id)
             query = f"{keyword} remote" if remote_only else keyword
-            r2 = await self._http().get(
+            r2 = await self.http.get(
                 "https://hn.algolia.com/api/v1/search_by_date",
                 params={"tags": f"comment,story_{story_id}", "query": query,
                         "hitsPerPage": max(max_results, 20)},
@@ -479,7 +459,7 @@ class SearchAgent(BaseAgent):
     async def _fetch(self, url: str, params: dict | None = None) -> str | None:
         """Return the page text, or None if the request failed or the site is on cooldown."""
         try:
-            resp = await self._http().get(url, params=params, headers={
+            resp = await self.http.get(url, params=params, headers={
                 "User-Agent": _ua(), "Accept-Language": "en-US,en;q=0.9",
                 "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
             })

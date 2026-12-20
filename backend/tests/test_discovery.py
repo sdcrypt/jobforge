@@ -86,6 +86,22 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["jobs"][0]["id"], job.id)
 
+    async def test_retired_portals_are_removed_and_empty_searches_paused(self):
+        async with self.sessions() as db:
+            gulf = SearchConfig(keywords=["Python"], locations=["Dubai"], portals=["naukrigulf"])
+            mixed = SearchConfig(keywords=["AWS"], locations=["Dubai"], portals=["jobleads", "linkedin", "remoteok"])
+            db.add_all([gulf, mixed])
+            await db.commit()
+        await database.init_db()
+        async with self.sessions() as db:
+            paused = await db.get(SearchConfig, gulf.id)
+            self.assertFalse(paused.active)
+            self.assertEqual(paused.portals, [])
+            self.assertEqual(paused.locations, ["Dubai"])
+            retained = await db.get(SearchConfig, mixed.id)
+            self.assertTrue(retained.active)
+            self.assertEqual(retained.portals, ["linkedin"])
+
     async def test_remoteok_is_hidden_unless_tracked_and_excluded_from_old_configs(self):
         from workers.scheduler import snapshot
 

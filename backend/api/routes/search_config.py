@@ -3,8 +3,6 @@ SearchConfig CRUD + pipeline trigger endpoints.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import RedirectResponse
-from agents.naukrigulf import search_url
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel, Field, field_validator
@@ -88,15 +86,6 @@ class SearchConfigCreate(BaseModel):
         if v > 50:
             raise ValueError("auto_research_top_n cannot exceed 50")
         return v
-
-
-@router.get("/naukrigulf")
-def open_naukrigulf(keyword: str, location: str, remote_only: bool = False):
-    """Open the matching Naukrigulf search in the browser without starting a pipeline."""
-    try:
-        return RedirectResponse(search_url(keyword, location, remote_only))
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
 
 
 @router.post("", status_code=201)

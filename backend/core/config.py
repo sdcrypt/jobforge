@@ -43,9 +43,6 @@ class Settings(BaseSettings):
     # Documents
     documents_dir: str = "./documents"
 
-    # Fallback market for city-only and Remote searches; UI country names override it.
-    jobleads_country: str = Field(default="in", pattern=r"^[a-z]{2}$")
-
     # CORS
     cors_origins: list[str] = ["http://localhost:3000"]
 
